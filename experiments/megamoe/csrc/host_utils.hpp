@@ -7,7 +7,10 @@
 #pragma once
 
 #include <cstdint>
+#include <cstdlib>
+#include <cstring>
 
+#include <acl/acl.h>
 #include <torch/extension.h>
 #include "tiling/platform/platform_ascendc.h"
 
@@ -67,6 +70,30 @@ inline void CheckTensor(const torch::Tensor& t, int64_t dims, const char* name)
     TORCH_CHECK(t.defined(), name, " must be defined");
     CheckNpuContiguous(t, name);
     TORCH_CHECK(t.dim() == dims, name, " must be ", dims, "D");
+}
+
+// On Ascend 950PR (Ascend950PR_958d), bare AIC ST_DEV.b32 can drop scalar GM flag writes.
+// Ascend 950DT does not exhibit this erratum; keep the CAS round-trip gated to 950PR.
+inline bool UseAicFlagCasSync(const PlatformInfo& platform)
+{
+    const char* raw = std::getenv("DEEPEP_MEGAMOE_AIC_FLAG_CAS");
+    if (raw != nullptr && *raw != '\0') {
+        if (std::strcmp(raw, "0") == 0) return false;
+        if (std::strcmp(raw, "1") == 0) return true;
+        if (std::strcmp(raw, "auto") != 0) {
+            TORCH_CHECK(false, "DEEPEP_MEGAMOE_AIC_FLAG_CAS must be 0, 1, or auto");
+        }
+    }
+    static const int soc_mode = []() {
+        const char* soc = aclrtGetSocName();
+        if (soc != nullptr) {
+            if (std::strncmp(soc, "Ascend950PR", 11) == 0) return 1;
+            if (std::strncmp(soc, "Ascend950DT", 11) == 0) return 0;
+        }
+        return -1;
+    }();
+    if (soc_mode >= 0) return soc_mode != 0;
+    return platform.ub < 248U * 1024U;
 }
 
 }  // namespace deepep::megamoe

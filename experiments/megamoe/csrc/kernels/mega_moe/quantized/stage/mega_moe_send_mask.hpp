@@ -53,7 +53,7 @@ struct SendMaskScratch {
 
 // MTE Wave：把当前 route batch 中命中某专家的全局 topkIndex 压紧后直接写入对端槽。
 // 每个 slot 只保存 index；raw count 在所有 ring 写完成后由 PublishExpertCounts 独立发布。
-__aicore__ inline void GatherAndSendExpertCompactRouteBatch(const MoeStageCommonConfig& common, GM_ADDR* winRankAddr,
+__aicore__ inline void GatherAndSendExpertCompactRouteBatch(const MoeStageCommonConfig& common, const RankWindowTable& winRankAddr,
                                                             const SendMaskConfig& config, SendMaskScratch& scratch,
                                                             GlobalTensor<int32_t>& topkIdsGm,
                                                             GlobalTensor<int32_t>& dstRouteIndexGm,
@@ -126,7 +126,7 @@ __aicore__ inline void GatherAndSendExpertCompactRouteBatch(const MoeStageCommon
 }
 
 // 将本核连续专家区间的 raw count 发布到各目标 rank 的 [localExpert][sourceRank] 表。
-__aicore__ inline void PublishExpertCounts(const MoeStageCommonConfig& common, GM_ADDR* winRankAddr,
+__aicore__ inline void PublishExpertCounts(const MoeStageCommonConfig& common, const RankWindowTable& winRankAddr,
                                            const SendMaskConfig& config, const SendMaskScratch& scratch,
                                            int32_t ownedExpertBegin, int32_t ownedExpertNum, int32_t arrivalEpoch)
 {
@@ -188,7 +188,7 @@ __aicore__ inline void PublishExpertCounts(const MoeStageCommonConfig& common, G
 // 专家分配，count 按目标 rank 合并成二维 strided copy。
 __aicore__ inline void GatherAndSendExpertCompactRoutesDirect(const AivJobContext& job,
                                                               const MoeStageCommonConfig& common, const Params& params,
-                                                              GM_ADDR* winRankAddr, const SendMaskConfig& config,
+                                                              const RankWindowTable& winRankAddr, const SendMaskConfig& config,
                                                               SendMaskScratch& scratch)
 {
     if constexpr (g_coreType == AIC) {
@@ -285,7 +285,7 @@ __aicore__ inline void LoadRailTopkIdsBatch(const SendMaskConfig& config, SendMa
  * 同批数据和标记用同一个连续 MTE3 写入，不再发独立 arrival，也不需要 data -> flag barrier。
  * 这里依赖平台的 512B 包内可见性约定，不依赖不同包或不同 MTE3 指令的完成顺序。
  */
-__aicore__ inline void SendTopkIdsToRailServer(const MoeStageCommonConfig& common, GM_ADDR* winRankAddr,
+__aicore__ inline void SendTopkIdsToRailServer(const MoeStageCommonConfig& common, const RankWindowTable& winRankAddr,
                                                const SendMaskConfig& config, const Params& params,
                                                SendMaskScratch& scratch, uint32_t targetServerIdx)
 {
@@ -343,7 +343,7 @@ __aicore__ inline void SendTopkIdsToRailServer(const MoeStageCommonConfig& commo
 
 // 中转核按批处理 rail 槽内 src 卡的 topkIds：逐专家筛选出全局 topkIndex 并写入目标卡 compact 槽。
 // 逐专家直发：topkIds 源为本卡 rail 槽；route/count 的 source 下标用 src 卡号。
-__aicore__ inline void RelayExpertCompactRouteBatch(const MoeStageCommonConfig& common, GM_ADDR* winRankAddr,
+__aicore__ inline void RelayExpertCompactRouteBatch(const MoeStageCommonConfig& common, const RankWindowTable& winRankAddr,
                                                     const SendMaskConfig& config, SendMaskScratch& scratch,
                                                     GlobalTensor<int32_t>& topkIdsGm,
                                                     GlobalTensor<int32_t>& dstRouteIndexGm, int32_t ownedExpertBegin,
@@ -412,7 +412,7 @@ __aicore__ inline void RelayExpertCompactRouteBatch(const MoeStageCommonConfig& 
 
 // route 已完成后复用 topkIndex UB，为每个目标 rank 准备独立的 32B 对齐 count 段。
 // 所有段一次准备、连续提交、最后统一等待，避免复用同一段 UB 导致逐目标 rank 排空 MTE3。
-__aicore__ inline bool TryPublishPackedExpertCounts(const MoeStageCommonConfig& common, GM_ADDR* winRankAddr,
+__aicore__ inline bool TryPublishPackedExpertCounts(const MoeStageCommonConfig& common, const RankWindowTable& winRankAddr,
                                                     const SendMaskConfig& config, const SendMaskScratch& scratch,
                                                     int32_t ownedExpertBegin, int32_t ownedExpertNum,
                                                     int32_t sourceRank, int32_t arrivalEpoch)
@@ -463,7 +463,7 @@ __aicore__ inline bool TryPublishPackedExpertCounts(const MoeStageCommonConfig& 
 
 // 将一段连续专家的 raw count 发布到各目标 rank 的 [sourceRank][localExpert] 表。
 // sourceRank 为该批 route 数据的真实源卡号（rail 中转时是远端 src 卡，而非本卡）。
-__aicore__ inline void PublishRailExpertCounts(const MoeStageCommonConfig& common, GM_ADDR* winRankAddr,
+__aicore__ inline void PublishRailExpertCounts(const MoeStageCommonConfig& common, const RankWindowTable& winRankAddr,
                                                const SendMaskConfig& config, const SendMaskScratch& scratch,
                                                int32_t ownedExpertBegin, int32_t ownedExpertNum, int32_t sourceRank,
                                                int32_t arrivalEpoch)
@@ -541,7 +541,7 @@ __aicore__ inline void CalcRailRelayExpertRange(uint32_t serverExpertNum, uint32
 
 // 单批且 UB 足够时，一次 VF 生成本核所有专家的 route/count，再连续提交 route DMA。
 // 复用现有 ring 或 topkIndex 区，不增加 UB/tiling 空间；其余规格保持分批 ring 路径。
-__aicore__ inline bool TryRelayCompactRoutes(const MoeStageCommonConfig& common, GM_ADDR* winRankAddr,
+__aicore__ inline bool TryRelayCompactRoutes(const MoeStageCommonConfig& common, const RankWindowTable& winRankAddr,
                                              const SendMaskConfig& config, SendMaskScratch& scratch,
                                              GlobalTensor<int32_t>& topkIdsGm, int32_t ownedExpertBegin,
                                              int32_t ownedExpertNum, int32_t sourceRank, int32_t srcTokenNum,
@@ -596,7 +596,7 @@ __aicore__ inline bool TryRelayCompactRoutes(const MoeStageCommonConfig& common,
  * route 保持 expert-major 接收布局，count 使用 source-major 布局；
  * count 的 epoch 同时承载原源卡输入就绪。
  */
-__aicore__ inline void RelayRailTopkIdsToExperts(const MoeStageCommonConfig& common, GM_ADDR* winRankAddr,
+__aicore__ inline void RelayRailTopkIdsToExperts(const MoeStageCommonConfig& common, const RankWindowTable& winRankAddr,
                                                  const SendMaskConfig& config, const Params& params,
                                                  SendMaskScratch& scratch, uint32_t relayIdx, uint32_t aivCoreIdx,
                                                  int32_t ownedExpertBegin, int32_t ownedExpertNum)
@@ -658,7 +658,7 @@ __aicore__ inline void RelayRailTopkIdsToExperts(const MoeStageCommonConfig& com
  */
 __aicore__ inline void GatherAndSendExpertCompactRoutesRail(const AivJobContext& job,
                                                             const MoeStageCommonConfig& common, const Params& params,
-                                                            GM_ADDR* winRankAddr, const SendMaskConfig& config,
+                                                            const RankWindowTable& winRankAddr, const SendMaskConfig& config,
                                                             SendMaskScratch& scratch)
 {
     if constexpr (g_coreType == AIC) {
@@ -704,7 +704,7 @@ __aicore__ inline void GatherAndSendExpertCompactRoutesRail(const AivJobContext&
 
 // Decode uses rail packets and source-major counts; prefill keeps its original wire protocol.
 __aicore__ inline void GatherAndSendExpertCompactRoutes(const AivJobContext& job, const MoeStageCommonConfig& common,
-                                                        const Params& params, GM_ADDR* winRankAddr,
+                                                        const Params& params, const RankWindowTable& winRankAddr,
                                                         const SendMaskConfig& config, SendMaskScratch& scratch)
 {
     if constexpr (g_coreType == AIC) {

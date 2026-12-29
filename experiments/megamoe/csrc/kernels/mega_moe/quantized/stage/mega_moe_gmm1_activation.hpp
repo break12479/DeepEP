@@ -7,6 +7,7 @@
 #include <type_traits>
 
 #include "kernel_operator.h"
+#include "kernels/mega_moe_common/common/mega_moe_aic_sync.hpp"
 #include "../common/ascend_timer_v2_device.hpp"
 #include "../common/gmm1_async_completion.hpp"
 #include "kernel_tiling/kernel_tiling.h"
@@ -113,7 +114,10 @@ __aicore__ inline void Gmm1AicMmadA8W4(BlockMmad& blockMmad, Scheduler& schedule
         }
         if (gmmAddrInfo.gmmToEpilogueFlag != nullptr) {
             // 异步分支这里只发布issued。消费者必须再等FIX full，不能把GM序号当作完成。
-            AscendC::WriteGmByPassDCache(gmmAddrInfo.gmmToEpilogueFlag, ++gmm1TileReadySequence);
+            const int32_t prev = gmm1TileReadySequence;
+            gmm1TileReadySequence = prev + 1;
+            MegaMoeSync::PublishAicGmFlag(gmmAddrInfo.gmmToEpilogueFlag, gmm1TileReadySequence, prev,
+                                          gmmAddrInfo.aicFlagCasSync);
         }
     }
 }

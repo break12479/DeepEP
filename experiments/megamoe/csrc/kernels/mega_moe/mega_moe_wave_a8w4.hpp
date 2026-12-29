@@ -213,11 +213,11 @@ __aicore__ inline void MegaMoeA8W4Wave<TemplateMegaMoeA8W4WaveTypeFunc>::Dispatc
         // 只改变行排列，token metadata 随行写出；GMM 和 Combine 的 slice/ready 边界不变。
         if (commonConfig_.tokenNum <= W4A8_SMALL_BATCH_MAX_TOKENS) {
             DispatchTokenRange<ActivationType, QuantScaleOutType, GMM1_TILE_M, TopkWeightsPrefetch>(
-                tokenDispatchConfig_, commonConfig_, dispatchJob, syncWorkspaceLayout_, params_, g_winRankAddr_,
+                tokenDispatchConfig_, commonConfig_, dispatchJob, syncWorkspaceLayout_, params_, params_.rankWindows,
                 tokenDispatchScratch_, range);
         } else {
             DispatchTokenRange<ActivationType, QuantScaleOutType, GMM1_TILE_M, TopkWeightsPrefetch, true>(
-                tokenDispatchConfig_, commonConfig_, dispatchJob, syncWorkspaceLayout_, params_, g_winRankAddr_,
+                tokenDispatchConfig_, commonConfig_, dispatchJob, syncWorkspaceLayout_, params_, params_.rankWindows,
                 tokenDispatchScratch_, range);
         }
         timer_.EndSpan(AscendTimer::AIV_DISPATCH);
@@ -532,6 +532,7 @@ __aicore__ inline void MegaMoeA8W4Wave<TemplateMegaMoeA8W4WaveTypeFunc>::Process
     ExpertLoopState gmm2State = CreateExpertLoopState(commonConfig_);
     GMMAddrInfo gmm1AddrInfo{};
     GMMAddrInfo gmm2AddrInfo{};
+    gmm1AddrInfo.aicFlagCasSync = gmm2AddrInfo.aicFlagCasSync = (params_.tilingData->aicFlagCasSync != 0U);
     if (UsesAivGmm2Completion()) gmm2AddrInfo.routedA8W4Pipeline = &gmm1CatlassContext_;
 
     // 两阶段各自跨专家、跨 Wave 轮转。GMM1 从物理核 0 正向分配，
@@ -569,7 +570,7 @@ __aicore__ inline void MegaMoeA8W4Wave<TemplateMegaMoeA8W4WaveTypeFunc>::Process
             timer_.StartSpan(AscendTimer::AIV_DISPATCH);
             DispatchTokenRange<ActivationType, QuantScaleOutType, GMM1_TILE_M, TopkWeightsPrefetch>(
                 tokenDispatchConfig_, commonConfig_, gmmExecutionConfig_.blockJob, syncWorkspaceLayout_, params_,
-                g_winRankAddr_, tokenDispatchScratch_, firstDispatchRange);
+                params_.rankWindows, tokenDispatchScratch_, firstDispatchRange);
             timer_.EndSpan(AscendTimer::AIV_DISPATCH);
             // 首 WAVE 的全部数据和 ready flag 发布完成后，再提交 Dispatch 进度。
             dispatchPosition = plannedDispatchPosition;

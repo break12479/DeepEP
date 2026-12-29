@@ -175,6 +175,7 @@ MegaMoeTilingData MakeTiling(int64_t bs, int64_t h, int64_t hidden_dim, int64_t 
     t.maxTilesPerExpert = 0;
     t.actMode = static_cast<uint8_t>(MegaMoeImpl::MegaMoeActMode::SWIGLU);
     t.actSubMode = static_cast<uint8_t>(MegaMoeImpl::MegaMoeActSubMode::DEFAULT);
+    t.aicFlagCasSync = UseAicFlagCasSync(p) ? 1U : 0U;
     t.activationAlpha = 1.0F;
     t.activationBeta = 1.0F;
     // The registered plan needs these common fields for validation only.

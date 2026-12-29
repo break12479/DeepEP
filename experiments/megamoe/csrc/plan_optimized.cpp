@@ -162,6 +162,7 @@ OptimizedPlan MakeOptimizedPlan(uint32_t bs, uint32_t h, uint32_t hidden_dim, ui
     t.topkWeightsPrefetch = route_weight_before_quant ? 1 : 0;
     t.actMode = static_cast<uint8_t>(optimized::MegaMoeActMode::SWIGLU);
     t.actSubMode = static_cast<uint8_t>(optimized::MegaMoeActSubMode::DEFAULT);
+    t.aicFlagCasSync = UseAicFlagCasSync(platform) ? 1U : 0U;
     t.activationAlpha = 1.0F;
     t.activationBeta = 1.0F;
     t.dispatchRanksPerNode = ranks_per_node;

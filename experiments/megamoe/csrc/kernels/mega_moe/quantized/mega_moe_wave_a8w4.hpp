@@ -280,14 +280,14 @@ __aicore__ inline void MegaMoeA8W4Wave<TemplateMegaMoeA8W4WaveTypeFunc>::Dispatc
         if (stridedSmall) {
             DispatchStridedSmallExpertSlice<ActivationType, QuantScaleOutType, GMM1_TILE_M, Preweight>(
                 tokenDispatchConfig_, commonConfig_, gmmExecutionConfig_.blockJob, syncWorkspaceLayout_, params_,
-                g_winRankAddr_, tokenDispatchScratch_, slice, dispatchAsync_);
+                params_.rankWindows, tokenDispatchScratch_, slice, dispatchAsync_);
         } else if (commonConfig_.tokenNum <= W4A8_SMALL_BATCH_MAX_TOKENS) {
             DispatchExpertSlice<ActivationType, QuantScaleOutType, GMM1_TILE_M, Preweight>(
-                tokenDispatchConfig_, commonConfig_, dispatchJob, syncWorkspaceLayout_, params_, g_winRankAddr_,
+                tokenDispatchConfig_, commonConfig_, dispatchJob, syncWorkspaceLayout_, params_, params_.rankWindows,
                 tokenDispatchScratch_, slice, &dispatchAsync_);
         } else {
             DispatchExpertSlice<ActivationType, QuantScaleOutType, GMM1_TILE_M, Preweight, true>(
-                tokenDispatchConfig_, commonConfig_, dispatchJob, syncWorkspaceLayout_, params_, g_winRankAddr_,
+                tokenDispatchConfig_, commonConfig_, dispatchJob, syncWorkspaceLayout_, params_, params_.rankWindows,
                 tokenDispatchScratch_, slice, &dispatchAsync_);
         }
         timer_.EndSpan(OptimizedAscendTimer::AIV_DISPATCH_ISSUE);
@@ -671,7 +671,8 @@ __aicore__ inline void MegaMoeA8W4Wave<TemplateMegaMoeA8W4WaveTypeFunc>::RunGmm2
                     // FULL 排在本 slice 的全部 FIX 后、下一个 slice 的输出前；不排空到 Scalar。
                     auto issued = reinterpret_cast<__gm__ int32_t*>(params_.workspaceInfo.flagGmm2IssuedPtr) +
                                   static_cast<uint64_t>(job.jobIndex) * INT_CACHELINE;
-                    Gmm2AivCompletion::PublishCompleted(issued, ++gmm2IssuedSequence_);
+                    Gmm2AivCompletion::PublishCompleted(issued, ++gmm2IssuedSequence_,
+                                                        params_.tilingData->aicFlagCasSync != 0U);
                 }
             }
         }
@@ -793,6 +794,7 @@ __aicore__ inline void MegaMoeA8W4Wave<TemplateMegaMoeA8W4WaveTypeFunc>::Process
     ExpertContext gmm2ExpertContext = CreateExpertContext(commonConfig_);
     GMMAddrInfo gmm1AddrInfo{};
     GMMAddrInfo gmm2AddrInfo{};
+    gmm1AddrInfo.aicFlagCasSync = gmm2AddrInfo.aicFlagCasSync = (params_.tilingData->aicFlagCasSync != 0U);
 
 #if DEEPEP_MEGAMOE_WAVE_28
     // Continue gate/up ownership after the shared work. AIV1 uses the same

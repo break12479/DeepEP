@@ -274,9 +274,7 @@ __aicore__ inline void MegaMoe<TemplateMegaMoeTypeFunc>::Init(
     mc2Context_ = reinterpret_cast<__gm__ Mc2MoeContext*>(context);
     rankId_ = mc2Context_->epRankId;
     GM_ADDR dumpBase = reinterpret_cast<GM_ADDR>(mc2Context_->epHcclBuffer_[rankId_]);
-    for (int i = 0; i < worldSize_; i++) {
-        g_winRankAddr_[i] = reinterpret_cast<GM_ADDR>(mc2Context_->epHcclBuffer_[i]) + EXCEPTION_DUMP_REGION_SIZE;
-    }
+    params_.rankWindows = {mc2Context_->epHcclBuffer_, static_cast<uint64_t>(EXCEPTION_DUMP_REGION_SIZE)};
     params_.aGmAddr = x;
     params_.inputScaleGmAddr = scales;
     params_.expertIdxGmAddr = topkIds;
@@ -298,7 +296,7 @@ __aicore__ inline void MegaMoe<TemplateMegaMoeTypeFunc>::Init(
         params_.workspaceInfo.sharedExpertResultPtr = yOut;
     }
 #endif
-    params_.peermemInfo = PeermemInfo(g_winRankAddr_[rankId_], tilingData, A_ELEMS_PER_BYTE);
+    params_.peermemInfo = PeermemInfo(params_.rankWindows[rankId_], tilingData, A_ELEMS_PER_BYTE);
     params_.tilingData = tilingData;
     epilogueOp_.Init({.yGmAddr = params_.workspaceInfo.activationQuantDataPtr,
                       .yScaleGmAddr = params_.workspaceInfo.activationQuantScalePtr,
@@ -545,6 +543,7 @@ __aicore__ inline void MegaMoe<TemplateMegaMoeTypeFunc>::ProcessSharedExpertGmm1
     ProblemShape problemShape;
     InitSharedActivation(problemShape);
     GMMAddrInfo gmmAddrInfo{};
+    gmmAddrInfo.aicFlagCasSync = (params_.tilingData->aicFlagCasSync != 0U);
     uint32_t startBlockIdx = 0U;
     int32_t vecSetSyncCom = 0;
     uint16_t pingpongIdx = 0U;
@@ -585,9 +584,9 @@ __aicore__ inline void MegaMoe<TemplateMegaMoeTypeFunc>::ProcessSharedExpertGmm1
 #endif
         // All shared outputs owned by this AIC are visible, including the zero-tile case.
         SyncFuncStatic<HardEvent::FIX_S, SYNC_EVENT_ID0>();
-        WriteGmByPassDCache(
+        MegaMoeSync::PublishAicGmFlag(
             reinterpret_cast<__gm__ int32_t*>(params_.workspaceInfo.flagSharedGmm1DonePtr) + blockIdx_ * INT_CACHELINE,
-            1);
+            1, 0, params_.tilingData->aicFlagCasSync != 0U);
     }
 }
 
@@ -697,6 +696,7 @@ __aicore__ inline void MegaMoe<TemplateMegaMoeTypeFunc>::ProcessSharedExpertGmm2
     int32_t vecSetSyncCom = 0;
     GmmRuntimeState runtimeState{startBlockIdx, vecSetSyncCom, gmm2PingPongIdx_};
     GMMAddrInfo gmmAddrInfo{};
+    gmmAddrInfo.aicFlagCasSync = (params_.tilingData->aicFlagCasSync != 0U);
     // FIX publishes each shared tile directly to GM before the readiness counter advances.
     constexpr bool aivWriteback = false;
     for (uint32_t sharedExpertIdx = 0U; sharedExpertIdx < sharedExpertNum_; ++sharedExpertIdx) {
@@ -787,7 +787,7 @@ __aicore__ inline void MegaMoe<TemplateMegaMoeTypeFunc>::ProcessInputPreparation
         if constexpr (g_coreType == AIV) {
             timer_.Start(OptimizedAscendTimer::AIV_ROUTE_MASK);
         }
-        GatherAndSendExpertCompactRoutes(aivJob_, commonConfig_, params_, g_winRankAddr_, sendMaskConfig_,
+        GatherAndSendExpertCompactRoutes(aivJob_, commonConfig_, params_, params_.rankWindows, sendMaskConfig_,
                                          sendMaskScratch_);
         if constexpr (g_coreType == AIV) {
             timer_.End(OptimizedAscendTimer::AIV_ROUTE_MASK);
@@ -853,12 +853,12 @@ __aicore__ inline void MegaMoe<TemplateMegaMoeTypeFunc>::ProcessInputRouteHandsh
             if (GetSubBlockIdx() == 1U) {
                 const AivJobContext routeJob{blockIdx_, blockNum_};
                 timer_.Start(OptimizedAscendTimer::AIV_ROUTE_MASK);
-                GatherAndSendExpertCompactRoutes(routeJob, commonConfig_, params_, g_winRankAddr_, sendMaskConfig_,
+                GatherAndSendExpertCompactRoutes(routeJob, commonConfig_, params_, params_.rankWindows, sendMaskConfig_,
                                                  sendMaskScratch_);
                 PipeBarrier<PIPE_ALL>();
                 timer_.End(OptimizedAscendTimer::AIV_ROUTE_MASK);
                 timer_.Start(OptimizedAscendTimer::AIV_INPUT_CROSS_RANK_SYNC);
-                CrossRankSyncInWorldSize<true>(params_.peermemInfo.rankSyncInWorldPtr, rankId_, worldSize_, routeJob,
+                CrossRankSyncInWorldSize<true>(params_.rankWindows, params_.peermemInfo.rankSyncInWorldPtr, rankId_, worldSize_, routeJob,
                                                aivCoreIdx_ - GetSubBlockIdx(),
                                                params_.workspaceInfo.flagTopkValidIndexSyncPtr);
                 timer_.End(OptimizedAscendTimer::AIV_INPUT_CROSS_RANK_SYNC);
@@ -868,7 +868,7 @@ __aicore__ inline void MegaMoe<TemplateMegaMoeTypeFunc>::ProcessInputRouteHandsh
         if constexpr (g_coreType == AIV) {
             timer_.Start(OptimizedAscendTimer::AIV_INPUT_CROSS_RANK_SYNC);
         }
-        CrossRankSyncInWorldSize(params_.peermemInfo.rankSyncInWorldPtr, rankId_, worldSize_, aivJob_);
+        CrossRankSyncInWorldSize(params_.rankWindows, params_.peermemInfo.rankSyncInWorldPtr, rankId_, worldSize_, aivJob_);
         if constexpr (g_coreType == AIV) {
             timer_.End(OptimizedAscendTimer::AIV_INPUT_CROSS_RANK_SYNC);
         }
@@ -906,7 +906,7 @@ __aicore__ inline void MegaMoe<TemplateMegaMoeTypeFunc>::ProcessOutputStage()
 #else
         exceptionDump_.UpdateStage(MegaMoeOptimizedImpl::Stage::CROSS_RANK_SYNC_OUTPUT);
         timer_.Start(OptimizedAscendTimer::AIV_FINAL_CROSS_RANK_WAIT);
-        CrossRankSyncInWorldSize(params_.peermemInfo.rankSyncInWorldPtr, rankId_, worldSize_, aivJob_);
+        CrossRankSyncInWorldSize(params_.rankWindows, params_.peermemInfo.rankSyncInWorldPtr, rankId_, worldSize_, aivJob_);
         timer_.End(OptimizedAscendTimer::AIV_FINAL_CROSS_RANK_WAIT);
         exceptionDump_.UpdateStage(MegaMoeOptimizedImpl::Stage::UNPERMUTE);
         MegaMoeUnpermuteBufferConfig unpermuteBufferConfig = InitTokenUnpermuteBuffers();

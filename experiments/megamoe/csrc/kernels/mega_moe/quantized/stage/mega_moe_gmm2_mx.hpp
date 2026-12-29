@@ -79,7 +79,10 @@ __aicore__ inline void Gmm2AicMmadGeneric(BlockMmad& blockMmad, WorkSet& workSet
             } else {
                 AscendC::SetFlag<AscendC::HardEvent::FIX_S>(0);
                 AscendC::WaitFlag<AscendC::HardEvent::FIX_S>(0);
-                AscendC::WriteGmByPassDCache(gmmAddrInfo.gmmToEpilogueFlag, ++(*gmTileSequence));
+                const int32_t prev = *gmTileSequence;
+                *gmTileSequence = prev + 1;
+                MegaMoeSync::PublishAicGmFlag(gmmAddrInfo.gmmToEpilogueFlag, *gmTileSequence, prev,
+                                              gmmAddrInfo.aicFlagCasSync);
             }
         } else if constexpr (IsShared) {
 #if DEEPEP_MEGAMOE_WAVE_28

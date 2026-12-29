@@ -2,6 +2,7 @@
 #ifndef DEEPEP_OPTIMIZED_MEGA_MOE_GMM2_AIV_COMPLETION_HPP
 #define DEEPEP_OPTIMIZED_MEGA_MOE_GMM2_AIV_COMPLETION_HPP
 #include "kernel_operator.h"
+#include "kernels/mega_moe_common/common/mega_moe_aic_sync.hpp"
 #include "../catlass_gmm/a8w4_k_plan.hpp"
 
 namespace MegaMoeOptimizedImpl {
@@ -33,14 +34,14 @@ struct Gmm2AivCompletionChannel {
             AscendC::CrossCoreSetFlag<MODE, PIPE_FIX>(AIV1 | FULL);
         }
     }
-    __aicore__ static inline void PublishCompleted(__gm__ int32_t* issued, int32_t sequence)
+    __aicore__ static inline void PublishCompleted(__gm__ int32_t* issued, int32_t sequence, bool useCas = true)
     {
         if constexpr (g_coreType == AscendC::AIC) {
             // 只保护事件槽；此前全部 GM 写回均排在同一 FIX 队列中。
             WaitProducerSlot();
             PublishProducerSlot();
             // Scalar 只通知本核下一个有效 slice 的写回/事件已提交；它不是数据完成标记。
-            AscendC::WriteGmByPassDCache(issued, sequence);
+            MegaMoeSync::PublishAicGmFlag(issued, sequence, sequence - 1, useCas);
         }
     }
     __aicore__ static inline bool IsIssued(__gm__ int32_t* issued, int32_t sequence)

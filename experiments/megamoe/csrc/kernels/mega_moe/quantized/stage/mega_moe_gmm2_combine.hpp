@@ -98,7 +98,7 @@ __aicore__ inline void CombineTokens(uint32_t nLoc, uint32_t n, LocalTensor<int3
     for (int32_t tileIdx = 0; tileIdx < lenTile; ++tileIdx) {
         CombineTokenRoute route = LoadCombineTokenRoute(metaInfoTensor, static_cast<uint32_t>(tileIdx));
         gmRemoteD.SetGlobalBuffer(
-            reinterpret_cast<__gm__ ElementMMadOut2*>(GetRankWinAddrWithOffset(route.dstRankId, gmRemoteBaseOffset)));
+            reinterpret_cast<__gm__ ElementMMadOut2*>(GetRankWinAddrWithOffset(params.rankWindows, route.dstRankId, gmRemoteBaseOffset)));
         uint64_t gmDstOffset = GetCombineDstRowIndex(route, params) * n + nLoc;
         AscendC::DataCopyPad(gmRemoteD[gmDstOffset], l0cOutUbGMM2[tileIdx * ubTileN], ub2GmParams);
     }
@@ -122,12 +122,12 @@ __aicore__ inline void SendCombineTokenRow(uint32_t rowElements, uint64_t gmRemo
         gmRemoteD.SetGlobalBuffer(reinterpret_cast<__gm__ Element*>(params.workspaceInfo.prefixData));
     } else {
         gmRemoteD.SetGlobalBuffer(
-            reinterpret_cast<__gm__ Element*>(GetRankWinAddrWithOffset(route.dstRankId, gmRemoteBaseOffset)));
+            reinterpret_cast<__gm__ Element*>(GetRankWinAddrWithOffset(params.rankWindows, route.dstRankId, gmRemoteBaseOffset)));
     }
     uint64_t gmDstRowOffset = row * rowElements;
 #else
     gmRemoteD.SetGlobalBuffer(
-        reinterpret_cast<__gm__ Element*>(GetRankWinAddrWithOffset(route.dstRankId, gmRemoteBaseOffset)));
+        reinterpret_cast<__gm__ Element*>(GetRankWinAddrWithOffset(params.rankWindows, route.dstRankId, gmRemoteBaseOffset)));
     uint64_t gmDstRowOffset = GetCombineDstRowIndex(route, params) * rowElements;
 #endif
 
@@ -331,7 +331,7 @@ __aicore__ inline void FlushCombinePrefix(const Params& params, const MoeStageCo
             DataCopy(tile, data[uint64_t(row) * h], h);
             SetFlag<HardEvent::MTE2_MTE3>(slot);
             GlobalTensor<bfloat16_t> dst;
-            dst.SetGlobalBuffer(reinterpret_cast<__gm__ bfloat16_t*>(GetRankWinAddrWithOffset(row / rows, offset)));
+            dst.SetGlobalBuffer(reinterpret_cast<__gm__ bfloat16_t*>(GetRankWinAddrWithOffset(params.rankWindows, row / rows, offset)));
             WaitFlag<HardEvent::MTE2_MTE3>(slot);
             DataCopy(dst[uint64_t(row % rows) * h], tile, h);
             SetFlag<HardEvent::MTE3_MTE2>(slot);
@@ -343,7 +343,7 @@ __aicore__ inline void FlushCombinePrefix(const Params& params, const MoeStageCo
     SyncAll<true>();
     auto* ack = reinterpret_cast<__gm__ int32_t*>(window.rankSyncInWorldPtr + PREFIX_ACK_OFFSET);
     for (uint32_t peer = job.jobIndex; peer < common.worldSize; peer += job.totalJobs) {
-        auto* remote = reinterpret_cast<__gm__ int32_t*>(GetRankWinAddrWithOffset(peer, PREFIX_ACK_OFFSET));
+        auto* remote = reinterpret_cast<__gm__ int32_t*>(GetRankWinAddrWithOffset(params.rankWindows, peer, PREFIX_ACK_OFFSET));
         WriteGmByPassDCache(remote + common.rankId * INT_CACHELINE, 1);
         GmSignalWaitBarrier(ack + peer * INT_CACHELINE, 1);
     }
@@ -572,7 +572,10 @@ __aicore__ inline void Gmm2AicMmadA8W4(BlockMmad& blockMmad, Scheduler& schedule
             // MMAD/后继tile仍由unit flag保护L0C复用，不能把每tile的Scalar排空当成依赖。
             AscendC::SetFlag<AscendC::HardEvent::FIX_S>(0);
             AscendC::WaitFlag<AscendC::HardEvent::FIX_S>(0);
-            AscendC::WriteGmByPassDCache(gmmAddrInfo.gmmToEpilogueFlag, ++(*gmTileSequence));
+            const int32_t prev = *gmTileSequence;
+            *gmTileSequence = prev + 1;
+            MegaMoeSync::PublishAicGmFlag(gmmAddrInfo.gmmToEpilogueFlag, *gmTileSequence, prev,
+                                          gmmAddrInfo.aicFlagCasSync);
         } else if constexpr (IsShared) {
 #if DEEPEP_MEGAMOE_WAVE_28
             completion.Record(mLoc, gmmAddrInfo.sharedExpertGmm2TileCounter, deferShared, loopIdx == startLoopIdx);

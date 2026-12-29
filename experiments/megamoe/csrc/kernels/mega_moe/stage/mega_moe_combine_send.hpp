@@ -45,7 +45,7 @@ __aicore__ inline void CombineTokens(uint32_t mLoc, uint32_t nLoc, uint32_t n, u
                                        transfer.sourceOrdinalBegin;
             AscendC::GlobalTensor<ElementMMadOut2> target;
             target.SetGlobalBuffer(reinterpret_cast<__gm__ ElementMMadOut2*>(
-                MegaMoeImpl::GetRankWinAddrWithOffset(MegaMoeImpl::bf16WinRankAddr, transfer.sourceRank,
+                MegaMoeImpl::GetRankWinAddrWithOffset(params.rankWindows, transfer.sourceRank,
                                                       params.peermemInfo.ptrD - params.peermemInfo.ptrBase)));
             const AscendC::DataCopyExtParams copy{
                 static_cast<uint16_t>(transfer.rowCount),
@@ -102,7 +102,7 @@ __aicore__ inline void CombineTokens(uint32_t mLoc, uint32_t nLoc, uint32_t n, u
         AscendC::GlobalTensor<ElementMMadOut2> gmRemoteD;
         uint64_t gmRemoteOffset = params.peermemInfo.ptrD - params.peermemInfo.ptrBase;
         __gm__ void* dstPeermemPtr =
-            MegaMoeImpl::GetRankWinAddrWithOffset(MegaMoeImpl::bf16WinRankAddr, dstEpIdx, gmRemoteOffset);
+            MegaMoeImpl::GetRankWinAddrWithOffset(params.rankWindows, dstEpIdx, gmRemoteOffset);
         gmRemoteD.SetGlobalBuffer(reinterpret_cast<__gm__ ElementMMadOut2*>(dstPeermemPtr));
 
         // 远端偏移地址

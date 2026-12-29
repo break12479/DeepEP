@@ -64,7 +64,11 @@ enum Stage : uint32_t { Pulled, Up, Upper, Down, SharedUp, SharedUpper, SharedDo
 template <pipe_t Pipe>
 __aicore__ inline void arrive(uint32_t sub, uint32_t id)
 {
-    asc_sync_intra_arrive(Pipe, (sub << 4U) | id);
+    if ASCEND_IS_AIC {
+        asc_sync_intra_arrive(Pipe, (sub << 4U) | id);
+    } else {
+        asc_sync_intra_arrive(Pipe, id);
+    }
 }
 template <pipe_t Pipe>
 __aicore__ inline void take(uint32_t sub, uint32_t id)

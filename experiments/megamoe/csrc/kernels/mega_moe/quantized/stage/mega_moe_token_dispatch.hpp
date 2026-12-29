@@ -195,7 +195,7 @@ __aicore__ inline void StoreDispatchTokenAndMetaInfo(const TokenDispatchConfig& 
 // 环形槽持续跨 peer 使用：先发起下一行读，再写出上一行，避免每个小 peer 段都排空 MTE。
 template <typename ActivationType, typename QuantScaleType, bool TopkWeightsPrefetch>
 __aicore__ inline void IssuePeerTokenCopies(const TokenDispatchConfig& context, const Params& params,
-                                            GM_ADDR* winRankAddr, TokenDispatchScratch<ActivationType>& scratch,
+                                            const RankWindowTable& winRankAddr, TokenDispatchScratch<ActivationType>& scratch,
                                             int32_t rowDstOffset, int32_t remoteRankIdx, uint64_t copyStartIdx,
                                             int32_t copyNum, DispatchCopyProgress& progress)
 {
@@ -295,7 +295,7 @@ __aicore__ inline void RetireDispatchReady(const MoeSyncWorkspaceLayout& syncLay
 
 // batch只保留路由段描述，实际索引由Scalar从GM读取；payload槽的异步credit保持不变。
 template <typename ActivationType, typename QuantScaleType, bool TopkWeightsPrefetch>
-__aicore__ inline void ConsumeRouteBatch(const TokenDispatchConfig& context, const Params& params, GM_ADDR* winRankAddr,
+__aicore__ inline void ConsumeRouteBatch(const TokenDispatchConfig& context, const Params& params, const RankWindowTable& winRankAddr,
                                          TokenDispatchScratch<ActivationType>& scratch, DispatchRouteBatch& batch,
                                          DispatchCopyProgress& progress)
 {
@@ -317,7 +317,7 @@ __aicore__ inline void ConsumeRouteBatch(const TokenDispatchConfig& context, con
 template <typename ActivationType, typename QuantScaleType, uint32_t PipelineTileM, bool TopkWeightsPrefetch>
 __aicore__ inline void FinishDispatchOwnedRows(const TokenDispatchConfig& context,
                                                const MoeSyncWorkspaceLayout& syncLayout, const Params& params,
-                                               GM_ADDR* winRankAddr, TokenDispatchScratch<ActivationType>& scratch,
+                                               const RankWindowTable& winRankAddr, TokenDispatchScratch<ActivationType>& scratch,
                                                uint32_t expertIdx, const ExpertDispatchCoreRange& completed,
                                                DispatchRouteBatch& batch, DispatchCopyProgress& progress,
                                                DispatchAsyncState* async = nullptr)
@@ -349,7 +349,7 @@ __aicore__ inline void FinishDispatchOwnedRows(const TokenDispatchConfig& contex
  */
 template <typename ActivationType, typename QuantScaleType, bool TopkWeightsPrefetch>
 __aicore__ inline int32_t AppendPeerRouteSegment(const TokenDispatchConfig& context, const MoeStageCommonConfig& common,
-                                                 const Params& params, GM_ADDR* winRankAddr,
+                                                 const Params& params, const RankWindowTable& winRankAddr,
                                                  TokenDispatchScratch<ActivationType>& scratch, uint32_t localExpertId,
                                                  const PeerTransfer& transfer, DispatchRouteBatch& batch,
                                                  DispatchCopyProgress& progress)
@@ -410,7 +410,7 @@ __aicore__ inline uint32_t FindDispatchSourceRank(const MoeStageCommonConfig& co
 template <typename ActivationType, typename QuantScaleType, uint32_t PipelineTileM, bool TopkWeightsPrefetch>
 __aicore__ inline void DispatchOwnedExpertRows(const TokenDispatchConfig& context, const MoeStageCommonConfig& common,
                                                const MoeSyncWorkspaceLayout& syncLayout, const Params& params,
-                                               GM_ADDR* winRankAddr, TokenDispatchScratch<ActivationType>& scratch,
+                                               const RankWindowTable& winRankAddr, TokenDispatchScratch<ActivationType>& scratch,
                                                uint32_t localExpertId, const ExpertDispatchCoreRange& coreRange,
                                                DispatchAsyncState* async = nullptr)
 {
@@ -468,7 +468,7 @@ struct DispatchPeerCounts {
 template <typename ActivationType, typename QuantScaleType, uint32_t PipelineTileM, bool TopkWeightsPrefetch>
 __aicore__ inline void DispatchPeerBalancedRows(const TokenDispatchConfig& context, const MoeStageCommonConfig& common,
                                                 const MoeSyncWorkspaceLayout& syncLayout, const Params& params,
-                                                GM_ADDR* winRankAddr, TokenDispatchScratch<ActivationType>& scratch,
+                                                const RankWindowTable& winRankAddr, TokenDispatchScratch<ActivationType>& scratch,
                                                 uint32_t expertIdx, const ExpertDispatchCoreRange& coreRange,
                                                 const ExpertSlice& slice, DispatchAsyncState* async = nullptr)
 {
@@ -499,7 +499,7 @@ template <typename ActivationType, typename QuantScaleType, uint32_t PipelineTil
           bool PeerBalanced>
 __aicore__ inline void DispatchOwnedExpertSlice(const TokenDispatchConfig& context, const MoeStageCommonConfig& common,
                                                 const MoeSyncWorkspaceLayout& syncLayout, const Params& params,
-                                                GM_ADDR* winRankAddr, TokenDispatchScratch<ActivationType>& scratch,
+                                                const RankWindowTable& winRankAddr, TokenDispatchScratch<ActivationType>& scratch,
                                                 const ExpertSlice& slice, const ExpertDispatchCoreRange& owned,
                                                 DispatchAsyncState* async = nullptr)
 {
@@ -517,7 +517,7 @@ template <typename ActivationType, typename QuantScaleType, uint32_t PipelineTil
           bool PeerBalanced = false>
 __aicore__ inline void DispatchExpertSlice(const TokenDispatchConfig& context, const MoeStageCommonConfig& common,
                                            const BlockJobContext& blockJob, const MoeSyncWorkspaceLayout& syncLayout,
-                                           const Params& params, GM_ADDR* winRankAddr,
+                                           const Params& params, const RankWindowTable& winRankAddr,
                                            TokenDispatchScratch<ActivationType>& scratch, const ExpertSlice& slice,
                                            DispatchAsyncState* async = nullptr)
 {
@@ -550,7 +550,7 @@ template <typename ActivationType, typename QuantScaleType, uint32_t PipelineTil
 __aicore__ inline void DispatchStridedSmallExpertSlice(const TokenDispatchConfig& context,
                                                        const MoeStageCommonConfig& common, const BlockJobContext& job,
                                                        const MoeSyncWorkspaceLayout& syncLayout, const Params& params,
-                                                       GM_ADDR* winRankAddr,
+                                                       const RankWindowTable& winRankAddr,
                                                        TokenDispatchScratch<ActivationType>& scratch,
                                                        const ExpertSlice& slice, DispatchAsyncState& async)
 {
@@ -598,7 +598,7 @@ template <typename ActivationType, typename QuantScaleType, uint32_t PipelineTil
           bool PeerBalanced = false>
 __aicore__ inline void DispatchTokenRange(const TokenDispatchConfig& context, const MoeStageCommonConfig& common,
                                           const BlockJobContext& blockJob, const MoeSyncWorkspaceLayout& syncLayout,
-                                          const Params& params, GM_ADDR* winRankAddr,
+                                          const Params& params, const RankWindowTable& winRankAddr,
                                           TokenDispatchScratch<ActivationType>& scratch, const ExpertTokenRange& range)
 {
     if constexpr (g_coreType == AIC) {

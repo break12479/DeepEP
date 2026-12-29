@@ -266,9 +266,7 @@ __aicore__ inline void MegaMoeBF16Forward<TopkWeightT>::Init(
     Get<K_VALUE>(problemShape_) = k_;
     mc2Context_ = reinterpret_cast<__gm__ Mc2Aclnn::Bf16MoeContext*>(context);
     rankId_ = mc2Context_->epRankId;
-    for (int i = 0; i < worldSize_; i++) {
-        bf16WinRankAddr[i] = (GM_ADDR)mc2Context_->epHcclBuffer[i];
-    }
+    params_.rankWindows = {mc2Context_->epHcclBuffer, 0U};
     params_.aGmAddr = x;
     params_.expertIdxGmAddr = topkIds;
     // DeepEP passes each local expert's weights in one contiguous tensor.
@@ -290,7 +288,7 @@ __aicore__ inline void MegaMoeBF16Forward<TopkWeightT>::Init(
     } else {
         params_.workspaceInfo = ForwardWorkspaceInfo(workspaceGM, tilingData);
     }
-    params_.peermemInfo = Bf16PeermemInfo(bf16WinRankAddr[rankId_], tilingData, allowCompactTokenCountExchange);
+    params_.peermemInfo = Bf16PeermemInfo(params_.rankWindows[rankId_], tilingData, allowCompactTokenCountExchange);
     params_.tilingData = tilingData;
     params_.peerRowsGroups = tilingData->mGroupsPerWave;
     preSumBeforeRankWorkSpace_.SetGlobalBuffer((__gm__ int32_t*)params_.workspaceInfo.ptrSumBeforeRank);
@@ -503,7 +501,7 @@ __aicore__ inline void MegaMoeBF16Forward<TopkWeightT>::CrossRankSyncCntPerExper
         GlobalTensor<int32_t> srcAddress;
         srcAddress.SetGlobalBuffer(reinterpret_cast<__gm__ int32_t*>(tokenPerExpertCurRankAddr_));
         GlobalTensor<int32_t> dstAddress;
-        __gm__ void* dstPeermemPtr = GetRankWinAddrWithOffset(bf16WinRankAddr, dstRankIdx, offsetInDstWinAddr);
+        __gm__ void* dstPeermemPtr = GetRankWinAddrWithOffset(params_.rankWindows, dstRankIdx, offsetInDstWinAddr);
         dstAddress.SetGlobalBuffer((__gm__ int32_t*)dstPeermemPtr);
         SyncFunc<AscendC::HardEvent::MTE3_MTE2>();
         DataCopy(tmpBuffer, srcAddress, numPerCore);
@@ -618,7 +616,7 @@ __aicore__ inline void MegaMoeBF16Forward<TopkWeightT>::CrossRankSyncCntPerExper
         const uint32_t destination = firstDestination + localDestination;
         GlobalTensor<int32_t> remotePacket;
         remotePacket.SetGlobalBuffer(reinterpret_cast<__gm__ int32_t*>(GetRankWinAddrWithOffset(
-            bf16WinRankAddr, destination,
+            params_.rankWindows, destination,
             MegaMoeBF16Impl::kPeerDataOffset + static_cast<uint64_t>(rankId_) * kCompactTokenCountPacketBytes)));
         DataCopy(remotePacket, packet, packetElements);
         // Complete the remote write before scalar stores build the next packet.
@@ -752,7 +750,7 @@ __aicore__ inline void MegaMoeBF16Forward<TopkWeightT>::CrossRankSyncInWorldSize
 {
     MegaMoeTrainTimerWaitScope timerWait(g_coreType == AscendC::AIV ? timer_ : nullptr,
                                          MegaMoeTrainTimer::AIV_SYNC_WAIT);
-    Bf16CrossRankSyncInWorldSize(bf16WinRankAddr, params_.peermemInfo.ptrBase, MegaMoeBF16Impl::kPeerSyncCountOffset,
+    Bf16CrossRankSyncInWorldSize(params_.rankWindows, params_.peermemInfo.ptrBase, MegaMoeBF16Impl::kPeerSyncCountOffset,
                                  rankId_, worldSize_, {aivCoreIdx_, blockAivNum_});
 }
 
@@ -863,11 +861,11 @@ __aicore__ inline void MegaMoeBF16Forward<TopkWeightT>::CopyWavePayload(uint32_t
     LocalTensor<bfloat16_t> x1{TPosition::VECIN, dispatchBase + copyElements * 2U, copyElements};
     GlobalTensor<bfloat16_t> sourceX, targetX, savedX;
     sourceX.SetGlobalBuffer(reinterpret_cast<__gm__ bfloat16_t*>(
-        GetRankWinAddrWithOffset(bf16WinRankAddr, source, params_.peermemInfo.payloadOffset)));
+        GetRankWinAddrWithOffset(params_.rankWindows, source, params_.peermemInfo.payloadOffset)));
     GlobalTensor<int32_t> routeIds;
     routeIds.SetGlobalBuffer(
         reinterpret_cast<__gm__ int32_t*>(GetRankWinAddrWithOffset(
-            bf16WinRankAddr, source, params_.peermemInfo.routeIndices - params_.peermemInfo.ptrBase)) +
+            params_.rankWindows, source, params_.peermemInfo.routeIndices - params_.peermemInfo.ptrBase)) +
         sourceRow);
     // The weight scratch is free until the last indexed X read has been issued.
     LocalTensor<int32_t> indices{TPosition::VECIN, dispatchBase + 4U * copyElements, Bf16Route::kIndexBatch};
@@ -922,7 +920,7 @@ __aicore__ inline void MegaMoeBF16Forward<TopkWeightT>::CopyWavePayload(uint32_t
     GlobalTensor<TopkWeightT> sourceP, targetP;
     const uint64_t weightOffset = params_.peermemInfo.ptrRoutedTopkWeights - params_.peermemInfo.ptrBase;
     sourceP.SetGlobalBuffer(
-        reinterpret_cast<__gm__ TopkWeightT*>(GetRankWinAddrWithOffset(bf16WinRankAddr, source, weightOffset)) +
+        reinterpret_cast<__gm__ TopkWeightT*>(GetRankWinAddrWithOffset(params_.rankWindows, source, weightOffset)) +
         sourceRow);
     targetP.SetGlobalBuffer(reinterpret_cast<__gm__ TopkWeightT*>(waveWeights_) + packedRow);
     SetFlag<HardEvent::MTE3_MTE2>(EVENT_ID2);
@@ -1270,7 +1268,7 @@ __aicore__ inline void MegaMoeBF16Forward<TopkWeightT>::CombineSlice(const WaveS
             input.SetL2CacheHint(AscendC::CacheMode::CACHE_MODE_DISABLE);
             const uint64_t returnOffset = params_.peermemInfo.ptrD - params_.peermemInfo.ptrBase;
             output.SetGlobalBuffer(
-                reinterpret_cast<__gm__ bfloat16_t*>(GetRankWinAddrWithOffset(bf16WinRankAddr, source, returnOffset)) +
+                reinterpret_cast<__gm__ bfloat16_t*>(GetRankWinAddrWithOffset(params_.rankWindows, source, returnOffset)) +
                 remoteRow * k_);
             for (uint32_t row = 0; row < rows; ++row) {
                 const uint32_t ping = waveCombineSequence_ & 1U;

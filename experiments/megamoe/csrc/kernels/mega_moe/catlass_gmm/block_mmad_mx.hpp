@@ -236,10 +236,8 @@ public:
                 AscendC::SetFlag<AscendC::HardEvent::FIX_M>(l0CEventList[i]);
             }
         } else {
-#if DEEPEP_MEGAMOE_WAVE_28
-            l0CEventList[0] = 0;
-#endif
             l0CTensorList[0] = resource.l0CBuf.template GetBufferByByte<ElementAccumulator>(0);
+            l0CEventList[0] = 0;
         }
         if constexpr (HAS_BIAS) {
             l1BiasTensor = resource.l1Buf.template GetBufferByByte<uint8_t>(l1Offset);

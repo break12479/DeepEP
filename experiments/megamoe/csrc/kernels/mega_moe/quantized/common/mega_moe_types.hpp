@@ -39,6 +39,16 @@ struct GmmRuntimeState {
 
 using Mc2MoeContext = MegaMoeOptimizedComm::Mc2MoeContext;
 
+struct RankWindowTable {
+    const __gm__ uint64_t* buffers = nullptr;
+    uint64_t baseOffset = 0U;
+
+    __aicore__ inline GM_ADDR operator[](uint32_t rankId) const
+    {
+        return reinterpret_cast<GM_ADDR>(buffers[rankId]) + baseOffset;
+    }
+};
+
 struct GMMAddrInfo {
     GM_ADDR aGlobal;
     GM_ADDR bGlobal;
@@ -65,6 +75,7 @@ struct GMMAddrInfo {
     bool a4SplitRows = false;
     // 完整专家行数，不是当前wave/slice的M；0表示未知，缓存策略保持默认。
     uint32_t expertTokenCount = 0U;
+    bool aicFlagCasSync = true;
 };
 
 // 保存 TensorList 入口地址，供按 expert 布局解析当前专家权重。
@@ -92,6 +103,7 @@ struct Params {
     GM_ADDR expertTokenNumsOutGmAddr;
     WorkspaceInfo workspaceInfo;
     PeermemInfo peermemInfo;
+    RankWindowTable rankWindows{};
     MegaMoeOptimizedTilingData* tilingData;
 };
 

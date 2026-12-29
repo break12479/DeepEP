@@ -59,6 +59,16 @@ struct ExpertTokenRange {
 
 using Mc2MoeContext = Mc2Aclnn::Mc2MoeContext;
 
+struct RankWindowTable {
+    const __gm__ uint64_t* buffers = nullptr;
+    uint64_t baseOffset = 0U;
+
+    __aicore__ inline GM_ADDR operator[](uint32_t rankId) const
+    {
+        return reinterpret_cast<GM_ADDR>(buffers[rankId]) + baseOffset;
+    }
+};
+
 struct Bf16GMMAddrInfo {
     MegaMoeTrainTimerDevice* timer = nullptr;
     GM_ADDR aGlobal;
@@ -86,6 +96,7 @@ struct Bf16Params {
     GM_ADDR savedMetaOutGmAddr;
     ForwardWorkspaceInfo workspaceInfo;
     Bf16PeermemInfo peermemInfo;
+    RankWindowTable rankWindows{};
     MegaMoeBf16TilingData* tilingData;
     // Rebuilt from the matching launch policy; zero retains source-major rows.
     GM_ADDR forwardRawGate{nullptr};
@@ -111,6 +122,7 @@ struct GMMAddrInfo {
     void* routedA8W4Pipeline = nullptr;
     // 仅 Wave 调试采集设置；其他调用保持空指针。
     AscendTimerDevice* timer = nullptr;
+    bool aicFlagCasSync = true;
 };
 
 #if defined(ENABLE_MEGA_MOE_LAYERED_KERNEL)
@@ -146,6 +158,7 @@ struct Params {
     GM_ADDR expertTokenNumsOutGmAddr;
     WorkspaceInfo workspaceInfo;
     PeermemInfo peermemInfo;
+    RankWindowTable rankWindows{};
     MegaMoeTilingData* tilingData;
 #if defined(ENABLE_MEGA_MOE_LAYERED_KERNEL)
     CombineCommParams combineCommParams;

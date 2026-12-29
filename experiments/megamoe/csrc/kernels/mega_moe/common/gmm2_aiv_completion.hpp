@@ -4,6 +4,7 @@
 #pragma once
 
 #include "kernel_operator.h"
+#include "kernels/mega_moe_common/common/mega_moe_aic_sync.hpp"
 
 namespace MegaMoeImpl {
 
@@ -20,11 +21,11 @@ struct Gmm2AivCompletion {
         AscendC::CrossCoreSetFlag<kMode, PIPE_S>(kEmpty);
     }
 
-    __aicore__ static inline void Submit(__gm__ int32_t* submitted, int32_t sequence)
+    __aicore__ static inline void Submit(__gm__ int32_t* submitted, int32_t sequence, bool useCas = true)
     {
         AscendC::CrossCoreWaitFlag<kMode, PIPE_FIX>(kAiv1 | kEmpty);
         AscendC::CrossCoreSetFlag<kMode, PIPE_FIX>(kAiv1 | kFull);
-        AscendC::WriteGmByPassDCache(submitted, sequence);
+        MegaMoeSync::PublishAicGmFlag(submitted, sequence, sequence - 1, useCas);
     }
 
     __aicore__ static inline bool HasPending(__gm__ int32_t* submitted, int32_t completed)

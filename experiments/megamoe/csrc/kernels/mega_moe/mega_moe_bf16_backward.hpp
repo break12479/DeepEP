@@ -275,9 +275,7 @@ __aicore__ inline void MegaMoeBF16Backward<TopkWeightT>::Init(GM_ADDR context, G
     savedGateUpMode_ = tilingData->savedGateUpMode;
 
     mc2Context_ = reinterpret_cast<__gm__ Mc2Aclnn::Bf16MoeContext*>(context);
-    for (int i = 0; i < worldSize_; i++) {
-        bf16WinRankAddr[i] = (GM_ADDR)mc2Context_->epHcclBuffer[i];
-    }
+    params_.rankWindows = {mc2Context_->epHcclBuffer, 0U};
 
     params_.aGmAddr = gradY;
     params_.bGmAddr = weight1;
@@ -286,7 +284,7 @@ __aicore__ inline void MegaMoeBF16Backward<TopkWeightT>::Init(GM_ADDR context, G
     params_.y2GmAddr = gradX;
     savedState_ = BackwardSavedStateInfo(trainingSavedState, dispatchOutput, tilingData);
     params_.workspaceInfo = savedState_;
-    params_.peermemInfo = Bf16PeermemInfo(bf16WinRankAddr[rankId_], tilingData, true);
+    params_.peermemInfo = Bf16PeermemInfo(params_.rankWindows[rankId_], tilingData, true);
     params_.tilingData = tilingData;
     params_.peerRowsGroups = 0;
     gradWeight1GmAddr_ = gradWeight1;
@@ -419,11 +417,11 @@ __aicore__ inline void MegaMoeBF16Backward<TopkWeightT>::CopyDispatchedGradRows(
     const auto& peer = params_.peermemInfo;
     GlobalTensor<int32_t> routeIds;
     routeIds.SetGlobalBuffer(reinterpret_cast<__gm__ int32_t*>(
-                                 GetRankWinAddrWithOffset(bf16WinRankAddr, source, peer.routeIndices - peer.ptrBase)) +
+                                 GetRankWinAddrWithOffset(params_.rankWindows, source, peer.routeIndices - peer.ptrBase)) +
                              sourceRow);
     GlobalTensor<QuantOutType> input;
     input.SetGlobalBuffer(
-        reinterpret_cast<__gm__ QuantOutType*>(GetRankWinAddrWithOffset(bf16WinRankAddr, source, peer.payloadOffset)));
+        reinterpret_cast<__gm__ QuantOutType*>(GetRankWinAddrWithOffset(params_.rankWindows, source, peer.payloadOffset)));
     const uint32_t cols = dispatchCopyElementsPerPing_;
     const uint32_t ringBytes = 2U * cols * sizeof(QuantOutType);
     auto slots = StageUb(ringBytes);
@@ -742,7 +740,7 @@ __aicore__ inline void MegaMoeBF16Backward<TopkWeightT>::CrossRankSyncInWorldSiz
 {
     MegaMoeTrainTimerWaitScope timerWait(g_coreType == AscendC::AIV ? timer_ : nullptr,
                                          MegaMoeTrainTimer::AIV_SYNC_WAIT);
-    Bf16CrossRankSyncInWorldSize(bf16WinRankAddr, params_.peermemInfo.ptrBase, MegaMoeBF16Impl::kPeerSyncCountOffset,
+    Bf16CrossRankSyncInWorldSize(params_.rankWindows, params_.peermemInfo.ptrBase, MegaMoeBF16Impl::kPeerSyncCountOffset,
                                  rankId_, worldSize_, {aivCoreIdx_, blockAivNum_});
 }
 
@@ -1239,7 +1237,7 @@ __aicore__ inline void MegaMoeBF16Backward<TopkWeightT>::CopyTopkGradBatch(uint6
     SyncFunc<HardEvent::V_MTE3>();
     GlobalTensor<TopkWeightT> output;
     output.SetGlobalBuffer(reinterpret_cast<__gm__ TopkWeightT*>(GetRankWinAddrWithOffset(
-        bf16WinRankAddr, rank, params_.peermemInfo.ptrTopkGrad - params_.peermemInfo.ptrBase)));
+        params_.rankWindows, rank, params_.peermemInfo.ptrTopkGrad - params_.peermemInfo.ptrBase)));
     MegaMoeTrainTimerPassiveScope send(timer_, MegaMoeTrainTimer::AIV_BW_DP_SEND, expert, expertRow, rows, uint32_t(-1),
                                        rows, 1U, partialTiles, 1U, 0U, rank);
     const DataCopyExtParams batchCopy{1U, static_cast<uint32_t>(rows * sizeof(TopkWeightT)), 0U, 0U, 0U};

@@ -68,7 +68,7 @@ __aicore__ inline void CombineTokens(uint32_t nLoc, uint32_t n, LocalTensor<int3
     for (int32_t tileIdx = 0; tileIdx < lenTile; ++tileIdx) {
         CombineTokenRoute route = LoadCombineTokenRoute(metaInfoTensor, static_cast<uint32_t>(tileIdx));
         gmRemoteD.SetGlobalBuffer(reinterpret_cast<__gm__ ElementMMadOut2*>(
-            GetRankWinAddrWithOffset(g_winRankAddr_, route.dstRankId, gmRemoteBaseOffset)));
+            GetRankWinAddrWithOffset(params.rankWindows, route.dstRankId, gmRemoteBaseOffset)));
         uint64_t gmDstOffset = GetCombineDstRowIndex(route, params) * n + nLoc;
         AscendC::DataCopyPad(gmRemoteD[gmDstOffset], l0cOutUbGMM2[tileIdx * ubTileN], ub2GmParams);
     }
@@ -84,7 +84,7 @@ __aicore__ inline void SendCombineTokenRow(uint32_t rowElements, uint64_t gmRemo
 
     GlobalTensor<Element> gmRemoteD;
     gmRemoteD.SetGlobalBuffer(reinterpret_cast<__gm__ Element*>(
-        GetRankWinAddrWithOffset(g_winRankAddr_, route.dstRankId, gmRemoteBaseOffset)));
+        GetRankWinAddrWithOffset(params.rankWindows, route.dstRankId, gmRemoteBaseOffset)));
     uint64_t gmDstRowOffset = GetCombineDstRowIndex(route, params) * rowElements;
 
     DataCopyExtParams ub2GmParams{1U, static_cast<uint32_t>(rowElements * sizeof(Element)), 0U, 0U, 0U};
@@ -110,7 +110,7 @@ __aicore__ inline void CombineSendTokenToRemote(uint32_t batchStart, uint32_t cu
     GM_ADDR srcAddr = localSrcPtr;
 
     if (toRankId == rankId) {
-        srcAddr = GetRankWinAddrWithOffset(g_winRankAddr_, toRankId, gmRemoteOffset);
+        srcAddr = GetRankWinAddrWithOffset(params.rankWindows, toRankId, gmRemoteOffset);
     }
 
     gmLocalD.SetGlobalBuffer(reinterpret_cast<__gm__ DataType*>(srcAddr));
@@ -137,7 +137,7 @@ __aicore__ inline void CombineSendTokenToRemote(uint32_t batchStart, uint32_t cu
     if (toRankId != rankId) {
         uint64_t channelHandle = GetUrmaCommHandle(params.combineCommParams.mc2Context, toRankId, rankId);
         GM_ADDR remoteAddr =
-            GetRankWinAddrWithOffset(g_winRankAddr_, toRankId, gmRemoteOffset) + dstBaseOffset * sizeof(DataType);
+            GetRankWinAddrWithOffset(params.rankWindows, toRankId, gmRemoteOffset) + dstBaseOffset * sizeof(DataType);
         params.combineCommParams.hcomm->WriteNbi(channelHandle, remoteAddr, srcAddr, quantTokenSize * sizeof(DataType));
     }
 #endif
@@ -155,7 +155,7 @@ __aicore__ inline void CombineQuantizedTokens(uint32_t batchStart, uint32_t curR
     AscendC::GlobalTensor<QuantOutType> gmRemoteD;
     uint64_t gmRemoteOffset =
         static_cast<uint64_t>(params.peermemInfo.combineSendPtr - params.peermemInfo.rankSyncInWorldPtr);
-    __gm__ void* dstPeermemPtr = GetRankWinAddrWithOffset(g_winRankAddr_, route.dstRankId, gmRemoteOffset);
+    __gm__ void* dstPeermemPtr = GetRankWinAddrWithOffset(params.rankWindows, route.dstRankId, gmRemoteOffset);
     gmRemoteD.SetGlobalBuffer(reinterpret_cast<__gm__ QuantOutType*>(dstPeermemPtr));
 
     uint64_t dstBaseOffset = GetCombineDstRowIndex(route, params) * quantTokenSizeBytes;
@@ -575,7 +575,10 @@ __aicore__ inline void Gmm2AicMmadGeneric(BlockMmad& blockMmad, WorkSet& workSet
             // GMM2 tile 与配对 AIV1 的 Combine tile 一对一通知。
             AscendC::SetFlag<AscendC::HardEvent::FIX_S>(0);
             AscendC::WaitFlag<AscendC::HardEvent::FIX_S>(0);
-            AscendC::WriteGmByPassDCache(gmmAddrInfo.gmmToEpilogueFlag, ++(*gmTileSequence));
+            const int32_t prev = *gmTileSequence;
+            *gmTileSequence = prev + 1;
+            MegaMoeSync::PublishAicGmFlag(gmmAddrInfo.gmmToEpilogueFlag, *gmTileSequence, prev,
+                                          gmmAddrInfo.aicFlagCasSync);
         } else if constexpr (IsLayered && !IsShared) {
             NotifyCombineConsumersOfTileCompletion(mLoc, groupSyncSlotLayout, gmmAddrInfo.gmm2CombineSyncCounter);
         } else if constexpr (IsShared && !IsLayered) {
@@ -670,7 +673,10 @@ __aicore__ inline void Gmm2AicMmadA8W4(BlockMmad& blockMmad, Scheduler& schedule
         if constexpr (NotifyCombineTileReady && !IsShared) {
             AscendC::SetFlag<AscendC::HardEvent::FIX_S>(0);
             AscendC::WaitFlag<AscendC::HardEvent::FIX_S>(0);
-            AscendC::WriteGmByPassDCache(gmmAddrInfo.gmmToEpilogueFlag, ++(*gmTileSequence));
+            const int32_t prev = *gmTileSequence;
+            *gmTileSequence = prev + 1;
+            MegaMoeSync::PublishAicGmFlag(gmmAddrInfo.gmmToEpilogueFlag, *gmTileSequence, prev,
+                                          gmmAddrInfo.aicFlagCasSync);
         } else if constexpr (TokenCombine) {
             if (gmmAddrInfo.routedA8W4Pipeline == nullptr) {
                 AscendC::SetFlag<AscendC::HardEvent::FIX_S>(0);
@@ -1093,8 +1099,8 @@ __aicore__ inline void NotifyWaveGmm2Ready(const AivJobContext& job, const Param
         AscendC::WaitFlag<AscendC::HardEvent::FIX_S>(0);
         __gm__ int32_t* readyBase = reinterpret_cast<__gm__ int32_t*>(params.workspaceInfo.gmm2ReadyPtr);
         uint64_t slotOffset = static_cast<uint64_t>(slotIdx) * GetWaveGmm2ReadySlotStride(job);
-        AscendC::WriteGmByPassDCache(readyBase + slotOffset + static_cast<uint64_t>(job.jobIndex) * INT_CACHELINE,
-                                     int32_t(1));
+        MegaMoeSync::PublishAicGmFlag(readyBase + slotOffset + static_cast<uint64_t>(job.jobIndex) * INT_CACHELINE,
+                                      int32_t(1), int32_t(0), params.tilingData->aicFlagCasSync != 0U);
     }
 }
 

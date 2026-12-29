@@ -9,6 +9,8 @@
 #ifndef DEEPEP_OPTIMIZED_MEGA_MOE_UTILS_H
 #define DEEPEP_OPTIMIZED_MEGA_MOE_UTILS_H
 
+#include "kernels/mega_moe_common/common/mega_moe_aic_sync.hpp"
+
 #include <cstdint>
 
 #include "kernel_operator.h"
@@ -398,11 +400,10 @@ __aicore__ inline uint64_t GetUrmaCommHandle(__gm__ Mc2MoeContext* mc2Context, u
     return mc2Context->hcommHandle_[index];
 }
 
-inline GM_ADDR g_winRankAddr_[HCCL_MAX_RANK_SIZE];
-
-__aicore__ inline GM_ADDR GetRankWinAddrWithOffset(uint32_t rankId, uint64_t offset)
+__aicore__ inline GM_ADDR GetRankWinAddrWithOffset(const RankWindowTable& rankWindows, uint32_t rankId,
+                                                    uint64_t offset)
 {
-    return (GM_ADDR)(g_winRankAddr_[rankId] + offset);
+    return rankWindows[rankId] + offset;
 }
 
 __aicore__ inline GM_ADDR GetTensorAddr(uint16_t index, GM_ADDR tensorPtr)
@@ -622,13 +623,14 @@ __aicore__ inline void AdvanceInputEpochLocally(GM_ADDR rankSyncInWorldPtr, cons
 }
 
 // 两种同步模式共用跨卡握手；逻辑分工和物理计数槽由调用方明确指定。
-__aicore__ inline int32_t CrossRankHandshakeInWorldSize(GM_ADDR rankSyncInWorldPtr, uint32_t rankId, uint32_t worldSize,
+__aicore__ inline int32_t CrossRankHandshakeInWorldSize(const RankWindowTable& rankWindows,
+                                                        GM_ADDR rankSyncInWorldPtr, uint32_t rankId, uint32_t worldSize,
                                                         const AivJobContext& syncJob, __gm__ int32_t* syncCount)
 {
     auto* syncRank = reinterpret_cast<__gm__ int32_t*>(rankSyncInWorldPtr);
     const int32_t count = ReadGmByPassDCache(syncCount) + 1;
     for (uint32_t rankIdx = syncJob.jobIndex; rankIdx < worldSize; rankIdx += syncJob.totalJobs) {
-        auto* remoteSyncAddr = reinterpret_cast<__gm__ int32_t*>(g_winRankAddr_[rankIdx]) + rankId * INT_CACHELINE;
+        auto* remoteSyncAddr = reinterpret_cast<__gm__ int32_t*>(rankWindows[rankIdx]) + rankId * INT_CACHELINE;
         WriteGmByPassDCache(remoteSyncAddr, count);
         GmSignalWaitBarrier(syncRank + rankIdx * INT_CACHELINE, count);
     }
@@ -637,8 +639,8 @@ __aicore__ inline int32_t CrossRankHandshakeInWorldSize(GM_ADDR rankSyncInWorldP
 }
 
 // Caller selects participating AIV cores; this entry performs full-AIV synchronization.
-__aicore__ inline void CrossRankSyncInWorldSize(GM_ADDR rankSyncInWorldPtr, uint32_t rankId, uint32_t worldSize,
-                                                const AivJobContext& aivJob)
+__aicore__ inline void CrossRankSyncInWorldSize(const RankWindowTable& rankWindows, GM_ADDR rankSyncInWorldPtr,
+                                                uint32_t rankId, uint32_t worldSize, const AivJobContext& aivJob)
 {
     if constexpr (g_coreType == AIC) {
         return;
@@ -646,7 +648,8 @@ __aicore__ inline void CrossRankSyncInWorldSize(GM_ADDR rankSyncInWorldPtr, uint
     auto* syncCount =
         reinterpret_cast<__gm__ int32_t*>(rankSyncInWorldPtr + RANK_SYNC_COUNTER_OFFSET_BYTES +
                                           static_cast<uint64_t>(aivJob.jobIndex) * RANK_SYNC_COUNTER_SLOT_BYTES);
-    CrossRankHandshakeInWorldSize(rankSyncInWorldPtr, rankId, worldSize, aivJob, syncCount);
+    CrossRankHandshakeInWorldSize(rankWindows, rankSyncInWorldPtr, rankId, worldSize, aivJob, syncCount);
+    MegaMoeSync::GmDataBarrier();
     PipeBarrier<PIPE_ALL>();
     SyncAll<true>();
 }
@@ -656,9 +659,9 @@ __aicore__ inline void CrossRankSyncInWorldSize(GM_ADDR rankSyncInWorldPtr, uint
  * Only AIV1 participates; core selection belongs to SyncInputAcrossRanks.
  */
 template <bool Aiv1Only>
-__aicore__ inline void CrossRankSyncInWorldSize(GM_ADDR rankSyncInWorldPtr, uint32_t rankId, uint32_t worldSize,
-                                                const AivJobContext& syncJob, uint32_t firstPhysicalCoreIdx,
-                                                GM_ADDR sendCoreSyncPtr)
+__aicore__ inline void CrossRankSyncInWorldSize(const RankWindowTable& rankWindows, GM_ADDR rankSyncInWorldPtr,
+                                                uint32_t rankId, uint32_t worldSize, const AivJobContext& syncJob,
+                                                uint32_t firstPhysicalCoreIdx, GM_ADDR sendCoreSyncPtr)
 {
     static_assert(Aiv1Only, "Use the four-argument entry for full-AIV synchronization.");
     int32_t phase = 0;
@@ -667,9 +670,11 @@ __aicore__ inline void CrossRankSyncInWorldSize(GM_ADDR rankSyncInWorldPtr, uint
     auto* syncCount =
         reinterpret_cast<__gm__ int32_t*>(rankSyncInWorldPtr + RANK_SYNC_COUNTER_OFFSET_BYTES +
                                           static_cast<uint64_t>(firstPhysicalCoreIdx) * RANK_SYNC_COUNTER_SLOT_BYTES);
-    const int32_t count = CrossRankHandshakeInWorldSize(rankSyncInWorldPtr, rankId, worldSize, syncJob, syncCount);
+    const int32_t count =
+        CrossRankHandshakeInWorldSize(rankWindows, rankSyncInWorldPtr, rankId, worldSize, syncJob, syncCount);
     // Handshake updated AIV0; update AIV1 for the later full-AIV output synchronization.
     WriteGmByPassDCache(syncCount + RANK_SYNC_COUNTER_SLOT_BYTES / sizeof(int32_t), count);
+    MegaMoeSync::GmDataBarrier();
     PipeBarrier<PIPE_ALL>();
     SyncTopkValidIndexSendCores(sendCoreSyncPtr, syncJob, ++phase);
 }

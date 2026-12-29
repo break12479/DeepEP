@@ -211,10 +211,13 @@ struct MegaMoeOptimizedTilingData {
     uint8_t actSubMode;          // MegaMoeOptimizedImpl::MegaMoeActSubMode 的底层协议值
 #if DEEPEP_MEGAMOE_HAS_COMPACT_LAYOUT
     bool compactWave{false};  // Select the matching Wave kernel and workspace layout.
+#else
+    uint8_t compactWaveReserved_{0};  // Keeps aicFlagCasSync aligned with the host struct.
 #endif
-    float activationAlpha;    // situ: linear_beta; swigluoai: alpha(默认1.702); swiglu/swiglustep: 占位
-    float activationBeta;     // situ/swigluoai: beta(默认1.0); swiglu/swiglustep: 占位
-    uint32_t mGroupsPerWave;  // 每个 routed expert Wave 消费的 256-row M 分组数
+    uint8_t aicFlagCasSync{0};  // 1: hardened AIC->AIV GM flag CAS publish (Ascend 950PR); uses existing padding.
+    float activationAlpha;      // situ: linear_beta; swigluoai: alpha(默认1.702); swiglu/swiglustep: 占位
+    float activationBeta;       // situ/swigluoai: beta(默认1.0); swiglu/swiglustep: 占位
+    uint32_t mGroupsPerWave;    // 每个 routed expert Wave 消费的 256-row M 分组数
     // MoE 和共享专家使用相同布局：true 表示每个专家一个二维 tensor，false 表示单个三维堆叠 tensor。
     bool isPerExpertWeightTensor;
     bool sharedWeightList{false};

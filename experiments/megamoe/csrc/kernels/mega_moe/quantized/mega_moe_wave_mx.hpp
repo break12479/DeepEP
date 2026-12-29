@@ -240,9 +240,7 @@ __aicore__ inline void MegaMoeMxWave<QuantMode, Preweight>::Init(
     mc2Context_ = reinterpret_cast<__gm__ Mc2MoeContext*>(context);
     rankId_ = mc2Context_->epRankId;
     GM_ADDR dumpBase = reinterpret_cast<GM_ADDR>(mc2Context_->epHcclBuffer_[rankId_]);
-    for (int i = 0; i < worldSize_; i++) {
-        g_winRankAddr_[i] = reinterpret_cast<GM_ADDR>(mc2Context_->epHcclBuffer_[i]) + EXCEPTION_DUMP_REGION_SIZE;
-    }
+    params_.rankWindows = {mc2Context_->epHcclBuffer_, static_cast<uint64_t>(EXCEPTION_DUMP_REGION_SIZE)};
     params_.aGmAddr = x;
     params_.inputScaleGmAddr = scales;
     params_.expertIdxGmAddr = topkIds;
@@ -264,7 +262,7 @@ __aicore__ inline void MegaMoeMxWave<QuantMode, Preweight>::Init(
         params_.workspaceInfo.sharedExpertResultPtr = yOut;
     }
 #endif
-    params_.peermemInfo = PeermemInfo(g_winRankAddr_[rankId_], tilingData, A_ELEMS_PER_BYTE);
+    params_.peermemInfo = PeermemInfo(params_.rankWindows[rankId_], tilingData, A_ELEMS_PER_BYTE);
     if constexpr (A4W4) {
         params_.workspaceInfo.sharedExpertInputDataPtr = sharedX;
         params_.workspaceInfo.sharedExpertInputScalePtr = sharedScales;
@@ -501,6 +499,7 @@ __aicore__ inline void MegaMoeMxWave<QuantMode, Preweight>::ProcessSharedExpertG
     Get<N_VALUE>(problemShape) = commonConfig_.gmm1OutputDim;
     Get<K_VALUE>(problemShape) = commonConfig_.tokenHiddenDim;
     GMMAddrInfo gmmAddrInfo{};
+    gmmAddrInfo.aicFlagCasSync = (params_.tilingData->aicFlagCasSync != 0U);
     int32_t vecSetSyncCom = 0;
     GmmRuntimeState runtimeState{startBlockIdx_, vecSetSyncCom, gmm1PingPongIdx_};
     for (uint32_t sharedExpertIdx = 0U; sharedExpertIdx < sharedExpertNum_; ++sharedExpertIdx) {
@@ -529,6 +528,7 @@ __aicore__ inline void MegaMoeMxWave<QuantMode, Preweight>::ProcessSharedExpertG
     int32_t vecSetSyncCom = 0;
     GmmRuntimeState runtimeState{startBlockIdx_, vecSetSyncCom, gmm2PingPongIdx_};
     GMMAddrInfo gmmAddrInfo{};
+    gmmAddrInfo.aicFlagCasSync = (params_.tilingData->aicFlagCasSync != 0U);
     for (uint32_t sharedExpertIdx = 0U; sharedExpertIdx < sharedExpertNum_; ++sharedExpertIdx) {
         UpdateSharedExpertGmm2GlobalBuffer<SharedType, SharedType, QuantScaleOutType, WAVE_ROWS>(
             commonConfig_, gmmExecutionConfig_, params_.workspaceInfo, sharedWeightTensorListAddrs_, gmmAddrInfo,
@@ -580,7 +580,7 @@ __aicore__ inline void MegaMoeMxWave<QuantMode, Preweight>::DispatchNextWave(Exp
     }
     DispatchTokenRange<ActivationType, QuantScaleOutType, WAVE_ROWS, Preweight>(
         tokenDispatchConfig_, commonConfig_, gmmExecutionConfig_.blockJob, syncWorkspaceLayout_, params_,
-        g_winRankAddr_, tokenDispatchScratch_, range);
+        params_.rankWindows, tokenDispatchScratch_, range);
     dispatchPosition = range.end;
     timer_.EndSpan(OptimizedAscendTimer::AIV_DISPATCH);
 }
@@ -809,6 +809,7 @@ __aicore__ inline void MegaMoeMxWave<QuantMode, Preweight>::ProcessMoeExpertStag
 
     GMMAddrInfo gmm1AddrInfo{};
     GMMAddrInfo gmm2AddrInfo{};
+    gmm1AddrInfo.aicFlagCasSync = gmm2AddrInfo.aicFlagCasSync = (params_.tilingData->aicFlagCasSync != 0U);
     gmm1AddrInfo.timer = timer_.Enabled() ? &timer_ : nullptr;
     gmm2AddrInfo.timer = gmm1AddrInfo.timer;
     gmm1AddrInfo.a4SplitRows = gmm2AddrInfo.a4SplitRows = splitRows_;
@@ -943,8 +944,8 @@ __aicore__ inline void MegaMoeMxWave<QuantMode, Preweight>::ProcessGmmPipeline()
                 static_assert(INT_CACHELINE == 16);
                 GM_ADDR sync = params_.workspaceInfo.flagSharedActivationDonePtr + 8U * sizeof(int32_t);
                 timer_.Start(OptimizedAscendTimer::AIV_INPUT_CROSS_RANK_SYNC);
-                CrossRankSyncInWorldSize<true>(params_.peermemInfo.rankSyncInWorldPtr, rankId_, worldSize_, routeJob,
-                                               aivCoreIdx_ - GetSubBlockIdx(), sync);
+                CrossRankSyncInWorldSize<true>(params_.rankWindows, params_.peermemInfo.rankSyncInWorldPtr, rankId_,
+                                               worldSize_, routeJob, aivCoreIdx_ - GetSubBlockIdx(), sync);
                 timer_.End(OptimizedAscendTimer::AIV_INPUT_CROSS_RANK_SYNC);
             }
         }
@@ -952,7 +953,7 @@ __aicore__ inline void MegaMoeMxWave<QuantMode, Preweight>::ProcessGmmPipeline()
         // The MTE count table uses a world handshake. Complete it before
         // separating AIV0 for shared FP8 and AIV1 for Dispatch.
         exceptionDump_.UpdateStage(MegaMoeOptimizedImpl::Stage::CROSS_RANK_SYNC_INPUT);
-        CrossRankSyncInWorldSize(params_.peermemInfo.rankSyncInWorldPtr, rankId_, worldSize_, aivJob_);
+        CrossRankSyncInWorldSize(params_.rankWindows, params_.peermemInfo.rankSyncInWorldPtr, rankId_, worldSize_, aivJob_);
 #endif
     }
     // AIC and AIV0 own shared FP8. AIV1 can collect counts and feed the first routed tile.
@@ -969,7 +970,7 @@ __aicore__ inline void MegaMoeMxWave<QuantMode, Preweight>::ProcessGmmPipeline()
     }
     if (!overlap) {
         exceptionDump_.UpdateStage(MegaMoeOptimizedImpl::Stage::CROSS_RANK_SYNC_INPUT);
-        CrossRankSyncInWorldSize(params_.peermemInfo.rankSyncInWorldPtr, rankId_, worldSize_, aivJob_);
+        CrossRankSyncInWorldSize(params_.rankWindows, params_.peermemInfo.rankSyncInWorldPtr, rankId_, worldSize_, aivJob_);
     }
 
     if constexpr (A4W4) {
@@ -1030,7 +1031,7 @@ __aicore__ inline void MegaMoeMxWave<QuantMode, Preweight>::Process()
     QuantizeLocalTokens<QuantMode, QuantOutType, ActivationType, TopkWeightsType, Preweight>(
         aivJob_, commonConfig_, params_, quantProcessConfig_, quantProcessScratch_);
     if constexpr (g_coreType == AIV) timer_.End(OptimizedAscendTimer::AIV_QUANT);
-    GatherAndSendExpertCompactRoutes(aivJob_, commonConfig_, params_, g_winRankAddr_, sendMaskConfig_,
+    GatherAndSendExpertCompactRoutes(aivJob_, commonConfig_, params_, params_.rankWindows, sendMaskConfig_,
                                      sendMaskScratch_);
     if constexpr (g_coreType == AIV) timer_.Start(OptimizedAscendTimer::AIV_RESET);
     ResetSyncStatus<false>(aivJob_, params_, resetBatchElementCount_, resetTensor_);
@@ -1056,7 +1057,7 @@ __aicore__ inline void MegaMoeMxWave<QuantMode, Preweight>::Process()
 #else
         exceptionDump_.UpdateStage(MegaMoeOptimizedImpl::Stage::CROSS_RANK_SYNC_OUTPUT);
         timer_.Start(OptimizedAscendTimer::AIV_FINAL_CROSS_RANK_WAIT);
-        CrossRankSyncInWorldSize(params_.peermemInfo.rankSyncInWorldPtr, rankId_, worldSize_, aivJob_);
+        CrossRankSyncInWorldSize(params_.rankWindows, params_.peermemInfo.rankSyncInWorldPtr, rankId_, worldSize_, aivJob_);
         timer_.End(OptimizedAscendTimer::AIV_FINAL_CROSS_RANK_WAIT);
         exceptionDump_.UpdateStage(MegaMoeOptimizedImpl::Stage::UNPERMUTE);
         UnpermuteBufferConfig unpermuteBufferConfig = InitTokenUnpermuteBuffers();

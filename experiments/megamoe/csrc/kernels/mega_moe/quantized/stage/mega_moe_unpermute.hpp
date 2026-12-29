@@ -526,7 +526,8 @@ __aicore__ inline void FinishWaveOutput(const TokenUnpermuteConfig& config, cons
 {
     dump.UpdateStage(Stage::CROSS_RANK_SYNC_OUTPUT);
     timer.Start(OptimizedAscendTimer::AIV_FINAL_CROSS_RANK_WAIT);
-    CrossRankSyncInWorldSize(params.peermemInfo.rankSyncInWorldPtr, common.rankId, common.worldSize, config.job);
+    CrossRankSyncInWorldSize(params.rankWindows, params.peermemInfo.rankSyncInWorldPtr, common.rankId, common.worldSize,
+                             config.job);
     FlushCombinePrefix(params, common, config.job);
     timer.End(OptimizedAscendTimer::AIV_FINAL_CROSS_RANK_WAIT);
     if (params.tilingData->combineState & MegaMoeOptimizedTilingData::DeferCurrent) return;

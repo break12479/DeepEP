@@ -14,7 +14,7 @@ struct Gmm1AsyncCompletion {
 
     __aicore__ static inline void InitConsumer()
     {
-        for (unsigned i = 0; i < STAGES; ++i) asc_sync_intra_arrive(PIPE_MTE3, AIV1 | (EMPTY + i));
+        for (unsigned i = 0; i < STAGES; ++i) asc_sync_intra_arrive(PIPE_MTE3, EMPTY + i);
     }
     __aicore__ static inline void AcquireProducer(unsigned sequence)
     {
@@ -33,7 +33,7 @@ struct Gmm1AsyncCompletion {
     }
     __aicore__ static inline void ReleaseConsumer(unsigned sequence)
     {
-        asc_sync_intra_arrive(PIPE_MTE3, AIV1 | (EMPTY + sequence % STAGES));
+        asc_sync_intra_arrive(PIPE_MTE3, EMPTY + sequence % STAGES);
     }
     __aicore__ static inline void DrainProducer()
     {

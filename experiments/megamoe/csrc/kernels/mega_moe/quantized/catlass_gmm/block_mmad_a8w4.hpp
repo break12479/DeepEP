@@ -222,6 +222,7 @@ public:
         } else {
             l0CTensorList[l0CListId] =
                 resource.l0CBuf.template GetBufferByByte<ElementAccumulator>(L0C_TILE_SIZE * l0CListId);
+            l0CEventList[l0CListId] = 0;
         }
         if constexpr (HAS_BIAS) {
             l1BiasTensor = resource.l1Buf.template GetBufferByByte<uint8_t>(l1Offset);
