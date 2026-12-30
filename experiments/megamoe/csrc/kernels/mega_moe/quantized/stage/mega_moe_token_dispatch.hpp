@@ -680,6 +680,8 @@ __aicore__ inline void LoadMteExpertCounts(const MoeStageCommonConfig& common, c
         GlobalTensor<int32_t> global;
         global.SetGlobalBuffer(wire);
         uint32_t stale = 0;
+        constexpr uint32_t MAX_DMA_COUNT_ATTEMPTS = 32U;
+        uint32_t attempts = 0U;
         do {
             SyncFuncStatic<AscendC::HardEvent::V_MTE2, SYNC_EVENT_ID2>();
             DataCopyPad(snapshot, global, {1U, static_cast<uint32_t>(wireWords * sizeof(int32_t)), 0U, 0U, 0U},
@@ -693,12 +695,17 @@ __aicore__ inline void LoadMteExpertCounts(const MoeStageCommonConfig& common, c
             SyncFuncStatic<AscendC::HardEvent::V_S, SYNC_EVENT_ID2>();
             stale = static_cast<uint32_t>(scratch.expertTokenNumsOutTensor.GetValue(0));
             if (stale != 0U) {
+                if (++attempts >= MAX_DMA_COUNT_ATTEMPTS) {
+                    break;
+                }
                 int64_t startCycle = AscendC::GetSystemCycle();
                 while (AscendC::GetSystemCycle() - startCycle < GM_FLAG_POLL_BACKOFF_CYCLES) {
                 }
             }
         } while (stale != 0U);
-        return;
+        if (stale == 0U) {
+            return;
+        }
     }
     // Unusual small-token-buffer / large-expert-table shapes retain a bounded-UB path.
     for (uint32_t expert = 0; expert < common.moeExpertPerRank; ++expert) {

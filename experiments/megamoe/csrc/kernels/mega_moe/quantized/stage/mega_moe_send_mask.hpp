@@ -241,28 +241,28 @@ __aicore__ inline int32_t RailItemsPerBatch(const MegaMoeSendMaskBufferConfig& c
     return config.routeItemsPerBatch / RAIL_PACKET_WORDS * RAIL_PACKET_DATA_WORDS;
 }
 
-// 只在所有包标记匹配后消费数据，允许网络以任意次序交付这些包。
-// 第一个包的标记还给出实际 item 数，因而可变 BS 和零 token 不必发送定容 padding 包。
-__aicore__ inline int32_t WaitRailPacketArrival(__gm__ int32_t* slot, int32_t expectEpoch)
+// All ranks prepare the same BS. Never derive the number of packets to poll from a received word.
+__aicore__ inline void WaitRailPacketArrival(__gm__ int32_t* slot, uint32_t epoch, uint32_t items)
 {
-    int32_t firstMarker = ReadGmByPassDCache(slot + RAIL_PACKET_DATA_WORDS);
-    while ((static_cast<uint32_t>(firstMarker) >> 24) != static_cast<uint32_t>(expectEpoch)) {
-        int64_t startCycle = AscendC::GetSystemCycle();
-        while (AscendC::GetSystemCycle() - startCycle < GM_FLAG_POLL_BACKOFF_CYCLES) {
-        }
-        firstMarker = ReadGmByPassDCache(slot + RAIL_PACKET_DATA_WORDS);
+    const int32_t expected = static_cast<int32_t>(RailPacketMarker(epoch, items));
+    const uint32_t packets = RailPacketCount(items);
+    for (uint32_t packet = 0; packet < packets; ++packet) {
+        WaitUntilGmFlagEquals(slot + packet * RAIL_PACKET_WORDS + RAIL_PACKET_DATA_WORDS, expected);
     }
-    const int32_t totalItems = firstMarker & 0x00FFFFFF;
-    const int32_t packetCount = (totalItems + RAIL_PACKET_DATA_WORDS - 1U) / RAIL_PACKET_DATA_WORDS;
-    for (int32_t packet = 1; packet < packetCount; ++packet) {
-        __gm__ int32_t* marker = slot + packet * RAIL_PACKET_WORDS + RAIL_PACKET_DATA_WORDS;
-        while (ReadGmByPassDCache(marker) != firstMarker) {
-            int64_t startCycle = AscendC::GetSystemCycle();
-            while (AscendC::GetSystemCycle() - startCycle < GM_FLAG_POLL_BACKOFF_CYCLES) {
-            }
+}
+
+// All local relays have finished reading. Retire each marker before the output rank sync
+// so even a sparse Decode that reuses the same 7-bit epoch cannot consume an old packet.
+__aicore__ inline void RetireRailPacketMarkers(const AivJobContext& job, const MoeStageCommonConfig& common,
+                                               const SendMaskConfig& config, GM_ADDR railBase)
+{
+    const uint32_t packets = RailPacketCount(common.tokenNum * common.topK);
+    for (uint32_t packet = job.jobIndex; packet < packets; packet += job.totalJobs) {
+        for (uint32_t server = 0; server < config.serverNum; ++server) {
+            auto slot = reinterpret_cast<__gm__ int32_t*>(railBase + server * config.railTopkIdsSlotBytes);
+            WriteGmByPassDCache(slot + packet * RAIL_PACKET_WORDS + RAIL_PACKET_DATA_WORDS, 0);
         }
     }
-    return totalItems;
 }
 
 // Compact MTE2 去掉每包的末尾标记，UB 中仍为原来的连续 topkIds。
@@ -614,8 +614,9 @@ __aicore__ inline void RelayRailTopkIdsToExperts(const MoeStageCommonConfig& com
         reinterpret_cast<__gm__ int32_t*>(params.peermemInfo.rankSyncInWorldPtr + RANK_SYNC_COUNTER_OFFSET_BYTES +
                                           static_cast<uint64_t>(aivCoreIdx) * RANK_SYNC_COUNTER_SLOT_BYTES);
     int32_t expectEpoch = ((ReadGmByPassDCache(launchCountSlot) + 1) & 0x7F) | 0x80;
-    const int32_t realSendTotalNum = WaitRailPacketArrival(railSlotBase, expectEpoch);
-    const int32_t srcTokenNum = realSendTotalNum / static_cast<int32_t>(common.topK);
+    const int32_t srcTokenNum = static_cast<int32_t>(common.tokenNum);
+    const int32_t realSendTotalNum = static_cast<int32_t>(common.tokenNum * common.topK);
+    WaitRailPacketArrival(railSlotBase, static_cast<uint32_t>(expectEpoch), static_cast<uint32_t>(realSendTotalNum));
     const int32_t sourceRank = static_cast<int32_t>(relayIdx * static_cast<uint32_t>(MEGA_MOE_SERVER_SIZE) +
                                                     common.rankId % static_cast<uint32_t>(MEGA_MOE_SERVER_SIZE));
 

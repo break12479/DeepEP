@@ -72,6 +72,16 @@ constexpr uint32_t RAIL_PACKET_BYTES = 512U;
 constexpr uint32_t RAIL_PACKET_WORDS = RAIL_PACKET_BYTES / sizeof(int32_t);
 constexpr uint32_t RAIL_PACKET_DATA_WORDS = RAIL_PACKET_WORDS - 1U;
 
+HOST_DEVICE uint32_t RailPacketCount(uint32_t items)
+{
+    return items == 0U ? 1U : (items + RAIL_PACKET_DATA_WORDS - 1U) / RAIL_PACKET_DATA_WORDS;
+}
+
+HOST_DEVICE uint32_t RailPacketMarker(uint32_t epoch, uint32_t items)
+{
+    return (epoch << 24) | items;
+}
+
 HOST_DEVICE int64_t CalcServerNum(int64_t epWorldSize)
 {
     return Ops::Base::CeilDiv(epWorldSize, MEGA_MOE_SERVER_SIZE);

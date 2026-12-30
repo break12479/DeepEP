@@ -836,6 +836,9 @@ __aicore__ inline void MegaMoe<TemplateMegaMoeTypeFunc>::WaitForLocalInput()
     SyncAll<false>();  // AIC 等待 AIV 完成输入准备后再进入 GMM。
     if constexpr (g_coreType == AIC) {
         timer_.End(OptimizedAscendTimer::AIC_WAIT_INPUT_PREP);
+    } else if (params_.peermemInfo.railTopkIdsRecvPtr != nullptr) {
+        RetireRailPacketMarkers(aivJob_, commonConfig_, sendMaskConfig_, params_.peermemInfo.railTopkIdsRecvPtr);
+        MegaMoeSync::GmDataBarrier();
     }
 }
 
