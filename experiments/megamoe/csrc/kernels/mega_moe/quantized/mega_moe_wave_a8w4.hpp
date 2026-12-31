@@ -545,29 +545,35 @@ __aicore__ inline void MegaMoeA8W4Wave<TemplateMegaMoeA8W4WaveTypeFunc>::Process
            dispatch.expertIdx < commonConfig_.moeExpertPerRank || hasCompletion) {
         bool progressed = RetireActivation();
         // 此时 AIC 已通过该 Wave 全部输入 ready；保留原激活/Dispatch/Combine 的轮转公平性。
-        // FIX队列里排在该GMM2之前的GMM1必须已安排消费，避免Scalar等待FULL反过来堵住EMPTY归还。
+        // PIPE_FIX 为按序单通道：既不能让后序 GMM2 越过前序 GMM1 等待 FULL（堵住 EMPTY 归还），
+        // 也不能让后序 GMM1 激活越过前序 GMM2（否则 RetireActivation 会阻塞等待排在 GMM2 后的 Gmm1Full）。
         // 非lag先消费同wave；lag先消费下一wave。更后面的激活不属于该完成事件的前置依赖。
         const bool priorActivation =
             hasActivation &&
             activation.wave <= completion.wave + static_cast<uint64_t>(UseGmm2WaveLag(commonConfig_.tokenNum));
-        if (hasCompletion && !priorActivation && TryReceiveGmm2Completion(completion, completedSequence)) {
-            hasCompletion = NextGmm2CompletionSlice(completion);
-            progressed = true;
-        }
-#if DEEPEP_MEGAMOE_WAVE_28
-        // Defer consuming the last GM tile until all shared stores are drained.
-        // Only this consumer can then release credit 0 for the first direct FIX.
-        if (hasActivation &&
-            (!direct || shared.done || static_cast<uint32_t>(readySequence) + 1U < activationGmTiles_) &&
-            TryRunReadyActivation(activation, readySequence)) {
-#else
-        if (hasActivation && TryRunReadyActivation(activation, readySequence)) {
-#endif
-            activation.nextTile += gmmExecutionConfig_.blockJob.totalJobs;
-            if (activation.nextTile >= activation.tileCount) {
-                hasActivation = NextAivSlice(activation, AivTaskKind::Activation);
+        const bool priorCompletion = hasCompletion && !priorActivation;
+        if (priorCompletion) {
+            if (TryReceiveGmm2Completion(completion, completedSequence)) {
+                hasCompletion = NextGmm2CompletionSlice(completion);
+                progressed = true;
             }
-            progressed = true;
+        } else {
+#if DEEPEP_MEGAMOE_WAVE_28
+            // Defer consuming the last GM tile until all shared stores are drained.
+            // Only this consumer can then release credit 0 for the first direct FIX.
+            const bool canRunActivation =
+                hasActivation &&
+                (!direct || shared.done || static_cast<uint32_t>(readySequence) + 1U < activationGmTiles_);
+#else
+            const bool canRunActivation = hasActivation;
+#endif
+            if (canRunActivation && TryRunReadyActivation(activation, readySequence)) {
+                activation.nextTile += gmmExecutionConfig_.blockJob.totalJobs;
+                if (activation.nextTile >= activation.tileCount) {
+                    hasActivation = NextAivSlice(activation, AivTaskKind::Activation);
+                }
+                progressed = true;
+            }
         }
         if (!shared.done && TryRunSharedExpertActivation(shared)) {
             progressed = true;
